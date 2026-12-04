@@ -71,7 +71,7 @@ public sealed class ApplicationCookieEvents(RaDutyDbContext db, IConfiguration c
             .ThenInclude(x => x.ResidenceHall).SingleOrDefaultAsync(x => x.UserId == userId, context.HttpContext.RequestAborted);
         var membership = account?.User.HallMemberships.SingleOrDefault(x => x.IsActive && x.ResidenceHall.IsActive);
         var allowedDomain = configuration["Authentication:AllowedEmailDomain"];
-        if (account is null || membership is null || !account.User.IsActive
+        if (account is null || membership is null && account.User.Role is not (HallRole.Admin or HallRole.DeanOfStudents or HallRole.AssistantDirectorOfResidenceLife) || !account.User.IsActive
             || !string.Equals(account.SecurityStamp, securityStamp, StringComparison.Ordinal)
             || !AuthorizationRules.IsAllowedSchoolEmail(account.User.SchoolEmail, allowedDomain))
         {

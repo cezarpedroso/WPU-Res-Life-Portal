@@ -11,17 +11,30 @@ public sealed class CurrentUserService(RaDutyDbContext db, ICurrentIdentityAcces
 {
     public async Task<CurrentUserDto> GetAsync(CancellationToken cancellationToken)
     {
+        var current = await GetSelectionAsync(cancellationToken);
+        if (current.ResidenceHallId == Guid.Empty)
+            throw new AppException(409, "HALL_SELECTION_REQUIRED", "Choose a residence hall to continue.");
+        return current;
+    }
+
+    public async Task<CurrentUserDto> GetSelectionAsync(CancellationToken cancellationToken)
+    {
         var identity = identityAccessor.GetRequired();
         var user = await db.StaffUsers.Include(x => x.HallMemberships).ThenInclude(x => x.ResidenceHall)
             .SingleOrDefaultAsync(x => x.Id == identity.UserId, cancellationToken)
             ?? throw new AppException(401, "ACCOUNT_NOT_FOUND", "Your account is no longer available.");
 
         if (!user.IsActive) throw new AppException(403, "USER_INACTIVE", "Your residence-life account is inactive.");
-        var membership = user.HallMemberships.SingleOrDefault(x => x.IsActive && x.ResidenceHall.IsActive)
-            ?? throw new AppException(403, "NO_ACTIVE_MEMBERSHIP", "You do not have an active hall membership.");
+        var membership = IsCampusAdministrator(user.Role) ? null
+            : user.HallMemberships.SingleOrDefault(x => x.IsActive && x.ResidenceHall.IsActive);
+        if (membership is null && !IsCampusAdministrator(user.Role))
+            throw new AppException(403, "NO_ACTIVE_MEMBERSHIP", "You do not have an active hall membership.");
         var account = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == user.Id, cancellationToken)
             ?? throw new AppException(401, "ACCOUNT_NOT_FOUND", "Your account is no longer available.");
-        var current = ToDto(user, membership, account.MustChangePassword);
+        var current = membership is null
+            ? new CurrentUserDto(user.Id, user.SchoolEmail, user.FirstName, user.LastName,
+                user.RoomNumber, user.PhoneNumber, user.Role, true, Guid.Empty, string.Empty, account.MustChangePassword)
+            : ToDto(user, membership, account.MustChangePassword);
         if (!IsCampusAdministrator(current.Role)
             || !Guid.TryParse(httpContextAccessor?.HttpContext?.Request.Headers["X-Active-Residence-Hall"], out var requestedHallId)
             || requestedHallId == current.ResidenceHallId)
@@ -52,11 +65,7 @@ public sealed class UserService(RaDutyDbContext db, ICurrentUserService currentU
         user.PhoneNumber = Clean(request.PhoneNumber);
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
-        return CurrentUserService.ToDto(user, user.HallMemberships.Single(x => x.IsActive)) with
-        {
-            ResidenceHallId = current.ResidenceHallId,
-            ResidenceHallName = current.ResidenceHallName
-        };
+        return current with { PhoneNumber = user.PhoneNumber };
     }
 
     public async Task<IReadOnlyList<ShiftDto>> GetMyShiftsAsync(CancellationToken cancellationToken)
@@ -64,7 +73,8 @@ public sealed class UserService(RaDutyDbContext db, ICurrentUserService currentU
         var current = await currentUserService.GetAsync(cancellationToken);
         var shifts = await db.DutyShifts.AsNoTracking()
             .Include(x => x.Assignments.Where(a => a.RemovedAt == null)).ThenInclude(x => x.User)
-            .Where(x => x.EndsAt >= DateTimeOffset.UtcNow && x.Assignments.Any(a => a.UserId == current.Id && a.RemovedAt == null))
+            .Where(x => x.SchedulePeriod.ResidenceHallId == current.ResidenceHallId
+                && x.EndsAt >= DateTimeOffset.UtcNow && x.Assignments.Any(a => a.UserId == current.Id && a.RemovedAt == null))
             .OrderBy(x => x.StartsAt).ToListAsync(cancellationToken);
         return shifts.Select(x => x.ToDto(current.Id)).ToList();
     }
@@ -73,7 +83,9 @@ public sealed class UserService(RaDutyDbContext db, ICurrentUserService currentU
     {
         var current = await currentUserService.GetAsync(cancellationToken);
         var query = db.HallMemberships.AsNoTracking().Include(x => x.User)
-            .Where(x => x.ResidenceHallId == current.ResidenceHallId && x.IsActive && x.User.IsActive);
+            .Where(x => x.ResidenceHallId == current.ResidenceHallId && x.IsActive && x.User.IsActive
+                && x.User.Role != HallRole.Admin && x.User.Role != HallRole.DeanOfStudents
+                && x.User.Role != HallRole.AssistantDirectorOfResidenceLife);
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
@@ -92,7 +104,9 @@ public sealed class UserService(RaDutyDbContext db, ICurrentUserService currentU
         var periodId = await db.SchedulePeriods.Where(x => x.ResidenceHallId == current.ResidenceHallId && x.Year == localNow.Year && x.Month == localNow.Month)
             .Select(x => (Guid?)x.Id).SingleOrDefaultAsync(cancellationToken);
         var query = db.HallMemberships.AsNoTracking().Include(x => x.User).Include(x => x.ResidenceHall)
-            .Where(x => x.ResidenceHallId == current.ResidenceHallId && x.IsActive);
+            .Where(x => x.ResidenceHallId == current.ResidenceHallId && x.IsActive
+                && x.User.Role != HallRole.Admin && x.User.Role != HallRole.DeanOfStudents
+                && x.User.Role != HallRole.AssistantDirectorOfResidenceLife);
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
@@ -103,9 +117,22 @@ public sealed class UserService(RaDutyDbContext db, ICurrentUserService currentU
             ? await db.ShiftAssignments.AsNoTracking().Where(x => x.RemovedAt == null && x.DutyShift.SchedulePeriodId == periodId.Value)
                 .GroupBy(x => x.UserId).Select(x => new { UserId = x.Key, Count = x.Count() }).ToDictionaryAsync(x => x.UserId, x => x.Count, cancellationToken)
             : [];
-        return memberships.Select(x => new ResidentAssistantDto(x.User.Id, x.User.FirstName, x.User.LastName, x.User.SchoolEmail,
+        var result = memberships.Select(x => new ResidentAssistantDto(x.User.Id, x.User.FirstName, x.User.LastName, x.User.SchoolEmail,
             x.User.RoomNumber, x.User.PhoneNumber, x.HallRole, x.User.IsActive && x.IsActive, counts.GetValueOrDefault(x.UserId),
             x.ResidenceHallId, x.ResidenceHall.Name)).ToList();
+        if (IsCampusAdministrator(current.Role))
+        {
+            var campusUsers = await db.StaffUsers.AsNoTracking()
+                .Where(x => x.Role == HallRole.Admin || x.Role == HallRole.DeanOfStudents
+                    || x.Role == HallRole.AssistantDirectorOfResidenceLife)
+                .OrderBy(x => x.LastName).ThenBy(x => x.FirstName).ToListAsync(cancellationToken);
+            result.AddRange(campusUsers.Where(x => string.IsNullOrWhiteSpace(search)
+                    || x.FirstName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || x.LastName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Select(x => new ResidentAssistantDto(x.Id, x.FirstName, x.LastName, x.SchoolEmail,
+                    x.RoomNumber, x.PhoneNumber, x.Role, x.IsActive)));
+        }
+        return result.OrderBy(x => x.LastName).ThenBy(x => x.FirstName).ToList();
     }
 
     public async Task<ResidentAssistantDto> GetResidentAssistantAsync(Guid id, CancellationToken cancellationToken)
@@ -125,40 +152,45 @@ public sealed class UserService(RaDutyDbContext db, ICurrentUserService currentU
             throw new AppException(403, "ACCOUNT_MANAGEMENT_NOT_ALLOWED", "Only campus administrators can manage accounts.");
         if (!Enum.IsDefined(request.Role))
             throw new AppException(400, "INVALID_ROLE", "Choose a valid residence-life role.");
-        var membership = user.HallMemberships.SingleOrDefault(x => x.IsActive)
-            ?? throw new AppException(404, "USER_NOT_FOUND", "Resident assistant not found in this hall.");
-        var requestedHallId = request.ResidenceHallId ?? membership.ResidenceHallId;
-        if (!await db.ResidenceHalls.AnyAsync(hall => hall.Id == requestedHallId && hall.IsActive, cancellationToken))
+        var membership = user.HallMemberships.SingleOrDefault(x => x.IsActive);
+        var campusRole = IsCampusAdministrator(request.Role);
+        var requestedHallId = campusRole ? (Guid?)null : request.ResidenceHallId ?? membership?.ResidenceHallId;
+        if (!campusRole && (!requestedHallId.HasValue || !await db.ResidenceHalls.AnyAsync(
+                hall => hall.Id == requestedHallId.Value && hall.IsActive, cancellationToken)))
             throw new AppException(400, "INVALID_RESIDENCE_HALL", "Choose an active residence hall.");
-        if (actor.Id == user.Id && (!request.IsActive || request.Role != actor.Role || requestedHallId != actor.ResidenceHallId))
+        if (actor.Id == user.Id && (!request.IsActive || request.Role != actor.Role))
             throw new AppException(400, "CANNOT_REMOVE_OWN_ACCESS", "You cannot change, deactivate, or move your own access.");
 
-        var before = new { user.RoomNumber, user.PhoneNumber, user.Role, user.IsActive, membership.ResidenceHallId };
-        var invalidatesSession = user.Role != request.Role || user.IsActive != request.IsActive || membership.ResidenceHallId != requestedHallId;
+        var before = new { user.RoomNumber, user.PhoneNumber, user.Role, user.IsActive, ResidenceHallId = membership?.ResidenceHallId };
+        var invalidatesSession = user.Role != request.Role || user.IsActive != request.IsActive || membership?.ResidenceHallId != requestedHallId;
         user.RoomNumber = Clean(request.RoomNumber);
         user.PhoneNumber = Clean(request.PhoneNumber);
         user.Role = request.Role;
         user.IsActive = request.IsActive;
         user.UpdatedAt = DateTimeOffset.UtcNow;
-        if (membership.ResidenceHallId != requestedHallId)
+        if (campusRole)
         {
-            membership.IsActive = false;
-            membership = user.HallMemberships.SingleOrDefault(x => x.ResidenceHallId == requestedHallId)
-                ?? new HallMembership { ResidenceHallId = requestedHallId, User = user };
-            if (!user.HallMemberships.Contains(membership)) user.HallMemberships.Add(membership);
+            foreach (var assigned in user.HallMemberships) assigned.IsActive = false;
         }
-        membership.HallRole = request.Role;
-        membership.IsActive = request.IsActive;
+        else
+        {
+            foreach (var assigned in user.HallMemberships) assigned.IsActive = false;
+            membership = user.HallMemberships.SingleOrDefault(x => x.ResidenceHallId == requestedHallId)
+                ?? new HallMembership { ResidenceHallId = requestedHallId!.Value, User = user };
+            if (!user.HallMemberships.Contains(membership)) user.HallMemberships.Add(membership);
+            membership.HallRole = request.Role;
+            membership.IsActive = request.IsActive;
+        }
         var account = await accountManager.FindByIdAsync(user.Id.ToString())
             ?? throw new AppException(409, "ACCOUNT_NOT_PROVISIONED", "This person does not have a login account.");
         if (invalidatesSession) await accountManager.UpdateSecurityStampAsync(account);
         db.AuditLogs.Add(Audit(actor.Id, "USER_UPDATED", "User", user.Id, before,
-            new { user.RoomNumber, user.PhoneNumber, user.Role, user.IsActive, membership.ResidenceHallId }));
+            new { user.RoomNumber, user.PhoneNumber, user.Role, user.IsActive, ResidenceHallId = requestedHallId }));
         await db.SaveChangesAsync(cancellationToken);
-        var hallName = await db.ResidenceHalls.Where(hall => hall.Id == membership.ResidenceHallId)
-            .Select(hall => hall.Name).SingleAsync(cancellationToken);
+        var hallName = requestedHallId.HasValue ? await db.ResidenceHalls.Where(hall => hall.Id == requestedHallId.Value)
+            .Select(hall => hall.Name).SingleAsync(cancellationToken) : null;
         return new ResidentAssistantDto(user.Id, user.FirstName, user.LastName, user.SchoolEmail,
-            user.RoomNumber, user.PhoneNumber, membership.HallRole, user.IsActive, 0, membership.ResidenceHallId, hallName);
+            user.RoomNumber, user.PhoneNumber, user.Role, user.IsActive, 0, requestedHallId, hallName);
     }
 
     public async Task DeleteUserAsync(Guid id, CancellationToken cancellationToken)
@@ -169,12 +201,11 @@ public sealed class UserService(RaDutyDbContext db, ICurrentUserService currentU
             ?? throw new AppException(404, "USER_NOT_FOUND", "Resident assistant not found.");
         if (!IsCampusAdministrator(actor.Role))
             throw new AppException(403, "ACCOUNT_MANAGEMENT_NOT_ALLOWED", "Only campus administrators can manage accounts.");
-        var membership = user.HallMemberships.SingleOrDefault(x => x.IsActive)
-            ?? throw new AppException(404, "USER_NOT_FOUND", "Resident assistant not found in this hall.");
         if (actor.Id == user.Id)
             throw new AppException(400, "CANNOT_REMOVE_OWN_ACCESS", "You cannot delete your own account.");
 
-        var before = new { user.RoomNumber, user.PhoneNumber, user.Role, user.IsActive, membership.HallRole, MembershipActive = membership.IsActive };
+        var before = new { user.RoomNumber, user.PhoneNumber, user.Role, user.IsActive,
+            ResidenceHallIds = user.HallMemberships.Where(x => x.IsActive).Select(x => x.ResidenceHallId).ToArray() };
         user.IsActive = false;
         user.UpdatedAt = DateTimeOffset.UtcNow;
         var account = await accountManager.FindByIdAsync(user.Id.ToString());
@@ -185,7 +216,7 @@ public sealed class UserService(RaDutyDbContext db, ICurrentUserService currentU
                 throw new AppException(409, "ACCOUNT_DELETE_FAILED", "The login account could not be deleted.");
             db.Entry(account).State = EntityState.Detached;
         }
-        db.HallMemberships.Remove(membership);
+        db.HallMemberships.RemoveRange(user.HallMemberships);
         db.AuditLogs.Add(Audit(actor.Id, "USER_DELETED", "User", user.Id, before,
             new { user.Role, user.IsActive, HallMembershipRemoved = true, LoginDeleted = account is not null }));
         await db.SaveChangesAsync(cancellationToken);

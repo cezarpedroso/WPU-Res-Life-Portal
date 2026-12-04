@@ -8,7 +8,7 @@ namespace RaDuty.Api.Controllers;
 public sealed class MeController(ICurrentUserService currentUserService, IUserService userService) : ControllerBase
 {
     [HttpGet]
-    public Task<CurrentUserDto> Get(CancellationToken cancellationToken) => currentUserService.GetAsync(cancellationToken);
+    public Task<CurrentUserDto> Get(CancellationToken cancellationToken) => currentUserService.GetSelectionAsync(cancellationToken);
 
     [HttpPut("profile")]
     public Task<CurrentUserDto> UpdateProfile(UpdateProfileRequest request, CancellationToken cancellationToken) =>

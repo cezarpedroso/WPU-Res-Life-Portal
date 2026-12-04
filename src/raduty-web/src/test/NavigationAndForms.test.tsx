@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
-import { AccessError, SignInPage } from '../App'
+import App, { AccessError, SignInPage } from '../App'
 import { ApiError } from '../api'
 import { AppLayout } from '../components/Layout'
 import { ToastProvider } from '../components/ui'
@@ -46,6 +46,30 @@ describe('Role-based navigation and forms', () => {
     expect(within(desktopNav).getByRole('link', { name: 'Residents' })).toBeInTheDocument()
     expect(within(desktopNav).getByRole('link', { name: 'Manage' })).toBeInTheDocument()
     expect(within(desktopNav).queryByRole('link', { name: 'People' })).not.toBeInTheDocument()
+  })
+
+  it('asks campus staff to choose a hall before opening hall tools', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+    client.setQueryData(['me'], { ...adminUser, residenceHallId: '', residenceHallName: '' })
+    const hall = { id: 'hall-1', name: 'Eltse Hall', code: 'ELTS', timeZone: 'America/Chicago', isActive: true, staffCount: 0, roomCount: 0 }
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.endsWith('/api/admin/halls')) return Response.json([hall])
+      if (path.endsWith('/api/me')) return Response.json(adminUser)
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetch)
+    try {
+      render(<QueryClientProvider client={client}><MemoryRouter><App /></MemoryRouter></QueryClientProvider>)
+      expect(screen.getByRole('heading', { name: 'Which hall are you working with today?' })).toBeInTheDocument()
+      expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).not.toBeInTheDocument()
+      fireEvent.click(await screen.findByRole('button', { name: /Eltse Hall/ }))
+      expect(await screen.findByRole('heading', { name: 'Hi, Cezar.' })).toBeInTheDocument()
+      expect(sessionStorage.getItem('wpu-res-life.active-hall-id')).toBe('hall-1')
+    } finally {
+      sessionStorage.clear()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('labels trusted and editable profile fields', () => {

@@ -53,7 +53,8 @@ public static class DevelopmentSeed
         var users = CurrentStaff.Select(User).ToArray();
         foreach (var user in users)
         {
-            hall.Memberships.Add(new HallMembership { ResidenceHall = hall, User = user, HallRole = user.Role });
+            if (user.Role != HallRole.Admin)
+                hall.Memberships.Add(new HallMembership { ResidenceHall = hall, User = user, HallRole = user.Role });
         }
         db.Add(hall);
         db.AddRange(users);
@@ -64,7 +65,7 @@ public static class DevelopmentSeed
         for (var index = 0; index < Math.Min(14, current.Shifts.Count); index++)
         {
             var shift = current.Shifts.ElementAt(index);
-            var user = users[1 + index % (users.Length - 1)];
+            var user = users[1 + index % (users.Length - 2)];
             shift.Assignments.Add(new ShiftAssignment { DutyShift = shift, User = user, AssignedByUserId = user.Id });
             shift.Status = ShiftStatus.Full;
         }
@@ -76,7 +77,7 @@ public static class DevelopmentSeed
         for (var index = 0; index < previous.Shifts.Count; index++)
         {
             var shift = previous.Shifts.ElementAt(index);
-            var user = users[1 + index % (users.Length - 1)];
+            var user = users[1 + index % (users.Length - 2)];
             shift.Assignments.Add(new ShiftAssignment { DutyShift = shift, User = user, AssignedByUserId = users[0].Id });
             shift.Status = ShiftStatus.Full;
         }
@@ -107,7 +108,8 @@ public static class DevelopmentSeed
             if (!users.TryGetValue(id, out var user))
             {
                 user = User(seed);
-                user.HallMemberships.Add(new HallMembership { ResidenceHall = hall, User = user, HallRole = seed.Role });
+                if (seed.Role != HallRole.Admin)
+                    user.HallMemberships.Add(new HallMembership { ResidenceHall = hall, User = user, HallRole = seed.Role });
                 db.StaffUsers.Add(user);
                 users.Add(id, user);
             }
@@ -121,13 +123,20 @@ public static class DevelopmentSeed
                 user.Role = seed.Role;
                 user.IsActive = true;
                 user.UpdatedAt = DateTimeOffset.UtcNow;
-                var membership = user.HallMemberships.SingleOrDefault(x => x.ResidenceHallId == HallId);
-                if (membership is null)
-                    user.HallMemberships.Add(new HallMembership { ResidenceHall = hall, User = user, HallRole = seed.Role });
+                if (seed.Role == HallRole.Admin)
+                {
+                    foreach (var membership in user.HallMemberships) membership.IsActive = false;
+                }
                 else
                 {
-                    membership.HallRole = seed.Role;
-                    membership.IsActive = true;
+                    var membership = user.HallMemberships.SingleOrDefault(x => x.ResidenceHallId == HallId);
+                    if (membership is null)
+                        user.HallMemberships.Add(new HallMembership { ResidenceHall = hall, User = user, HallRole = seed.Role });
+                    else
+                    {
+                        membership.HallRole = seed.Role;
+                        membership.IsActive = true;
+                    }
                 }
             }
         }
@@ -214,8 +223,7 @@ public static class DevelopmentSeed
         IPasswordHasher<ApplicationAccount> passwordHasher, string initialPassword, CancellationToken cancellationToken)
     {
         var currentIds = CurrentStaff.Select(x => Guid.Parse(x.Id)).ToArray();
-        var users = await db.StaffUsers.Where(x => currentIds.Contains(x.Id)
-                && x.HallMemberships.Any(m => m.ResidenceHallId == HallId))
+        var users = await db.StaffUsers.Where(x => currentIds.Contains(x.Id))
             .ToListAsync(cancellationToken);
         var userIds = users.Select(x => x.Id).ToArray();
         var accounts = await db.Users.Where(x => userIds.Contains(x.UserId))
