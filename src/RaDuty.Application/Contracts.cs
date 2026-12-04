@@ -140,6 +140,7 @@ public sealed record CreateIncidentReportRequest(IncidentType IncidentType, Date
 public interface ICurrentUserService
 {
     Task<CurrentUserDto> GetAsync(CancellationToken cancellationToken);
+    Task<CurrentUserDto> GetSelectionAsync(CancellationToken cancellationToken) => GetAsync(cancellationToken);
 }
 
 public interface IAccountService

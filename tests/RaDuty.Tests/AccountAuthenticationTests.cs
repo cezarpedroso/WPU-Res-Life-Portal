@@ -92,6 +92,31 @@ public sealed class AccountAuthenticationTests
         Assert.True(login.MustChangePassword);
     }
 
+    [Theory]
+    [InlineData(HallRole.Admin)]
+    [InlineData(HallRole.DeanOfStudents)]
+    [InlineData(HallRole.AssistantDirectorOfResidenceLife)]
+    public async Task Campus_role_accounts_are_created_without_hall_membership_and_can_sign_in(HallRole role)
+    {
+        var hallId = Guid.NewGuid();
+        var actor = new CurrentUserDto(Guid.NewGuid(), "admin@wmpenn.edu", "Cezar", "Pedroso",
+            null, null, HallRole.Admin, true, hallId, "Eltse Hall");
+        await using var provider = Services(actor);
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RaDutyDbContext>();
+        var accounts = scope.ServiceProvider.GetRequiredService<IAccountService>();
+        db.ResidenceHalls.Add(new ResidenceHall { Id = hallId, Name = "Eltse Hall" });
+        await db.SaveChangesAsync();
+
+        var created = await accounts.CreateAsync(new CreateStaffAccountRequest(
+            "leader@wmpenn.edu", "Campus", "Leader", role, null, null), CancellationToken.None);
+        var signedIn = await accounts.AuthenticateAsync(new LoginRequest(
+            "leader@wmpenn.edu", created.TemporaryPassword), CancellationToken.None);
+
+        Assert.Equal(role, signedIn.Role);
+        Assert.False(await db.HallMemberships.AnyAsync(x => x.UserId == created.User.Id));
+    }
+
     [Fact]
     public async Task User_chosen_passwords_still_require_at_least_fifteen_characters()
     {

@@ -86,8 +86,8 @@ public sealed class AccountService(
         var email = ValidateAndNormalizeEmail(request.Email);
         var firstName = ValidateName(request.FirstName, "First name");
         var lastName = ValidateName(request.LastName, "Last name");
-        var hall = await db.ResidenceHalls.SingleOrDefaultAsync(x => x.IsActive, cancellationToken)
-            ?? throw new AppException(409, "NO_ACTIVE_HALL", "Create the Eltse Hall database record before bootstrapping an administrator.");
+        if (!await db.ResidenceHalls.AnyAsync(x => x.IsActive, cancellationToken))
+            throw new AppException(409, "NO_ACTIVE_HALL", "Create a residence hall before bootstrapping an administrator.");
 
         var strategy = db.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
@@ -109,14 +109,7 @@ public sealed class AccountService(
                 user.UpdatedAt = DateTimeOffset.UtcNow;
             }
 
-            var membership = user.HallMemberships.SingleOrDefault(x => x.ResidenceHallId == hall.Id);
-            if (membership is null)
-            {
-                membership = new HallMembership { ResidenceHall = hall, User = user, HallRole = HallRole.Admin };
-                user.HallMemberships.Add(membership);
-            }
-            membership.HallRole = HallRole.Admin;
-            membership.IsActive = true;
+            foreach (var membership in user.HallMemberships) membership.IsActive = false;
             await db.SaveChangesAsync(cancellationToken);
 
             var account = NewAccount(user, false);
@@ -132,7 +125,7 @@ public sealed class AccountService(
             });
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            return ToAuthenticated(account, user, membership);
+            return ToAuthenticated(account, user);
         });
     }
 
@@ -156,10 +149,9 @@ public sealed class AccountService(
         account.MustChangePassword = false;
         account.PasswordChangedAt = DateTimeOffset.UtcNow;
         await accountManager.UpdateAsync(account);
-        var membership = ActiveMembership(account.User);
         db.AuditLogs.Add(Audit(userId, "PASSWORD_CHANGED", account.User));
         await db.SaveChangesAsync(cancellationToken);
-        return ToAuthenticated(account, account.User, membership);
+        return ToAuthenticated(account);
     }
 
     public async Task<ProvisionedAccountDto> CreateAsync(CreateStaffAccountRequest request,
@@ -167,9 +159,11 @@ public sealed class AccountService(
     {
         var actor = await currentUserService.GetAsync(cancellationToken);
         EnsureCanManageRole(actor, request.Role);
-        var residenceHallId = request.ResidenceHallId ?? actor.ResidenceHallId;
-        var hallIsActive = await db.ResidenceHalls.AnyAsync(hall => hall.Id == residenceHallId && hall.IsActive, cancellationToken);
-        if (!hallIsActive) throw new AppException(400, "INVALID_RESIDENCE_HALL", "Choose an active residence hall for this account.");
+        var campusRole = IsCampusAdministrator(request.Role);
+        var residenceHallId = campusRole ? (Guid?)null : request.ResidenceHallId ?? actor.ResidenceHallId;
+        if (!campusRole && (!residenceHallId.HasValue || !await db.ResidenceHalls.AnyAsync(
+                hall => hall.Id == residenceHallId.Value && hall.IsActive, cancellationToken)))
+            throw new AppException(400, "INVALID_RESIDENCE_HALL", "Choose an active residence hall for this account.");
         var email = ValidateAndNormalizeEmail(request.Email);
         var firstName = ValidateName(request.FirstName, "First name");
         var lastName = ValidateName(request.LastName, "Last name");
@@ -191,13 +185,13 @@ public sealed class AccountService(
                 PhoneNumber = Clean(request.PhoneNumber),
                 Role = request.Role
             };
-            membership = new HallMembership
+            membership = campusRole ? null : new HallMembership
             {
-                ResidenceHallId = residenceHallId,
+                ResidenceHallId = residenceHallId!.Value,
                 User = user,
                 HallRole = request.Role
             };
-            user.HallMemberships.Add(membership);
+            if (membership is not null) user.HallMemberships.Add(membership);
         }
         else
         {
@@ -207,14 +201,14 @@ public sealed class AccountService(
                 user.HallMemberships.Remove(removedMembership);
                 db.Entry(removedMembership).State = EntityState.Detached;
             }
-            membership = user.HallMemberships.SingleOrDefault(x => x.ResidenceHallId == residenceHallId);
-            if (membership is null)
+            membership = campusRole ? null : user.HallMemberships.SingleOrDefault(x => x.ResidenceHallId == residenceHallId);
+            if (!campusRole && membership is null)
             {
                 if (user.HallMemberships.Any(x => x.IsActive))
                     throw new AppException(409, "EMAIL_ALREADY_EXISTS", "That school email belongs to a person in another hall.");
                 membership = new HallMembership
                 {
-                    ResidenceHallId = residenceHallId,
+                    ResidenceHallId = residenceHallId!.Value,
                     User = user,
                     HallRole = request.Role
                 };
@@ -228,8 +222,12 @@ public sealed class AccountService(
             user.Role = request.Role;
             user.IsActive = true;
             user.UpdatedAt = DateTimeOffset.UtcNow;
-            membership.HallRole = request.Role;
-            membership.IsActive = true;
+            foreach (var assigned in user.HallMemberships) assigned.IsActive = false;
+            if (membership is not null)
+            {
+                membership.HallRole = request.Role;
+                membership.IsActive = true;
+            }
         }
         var temporaryPassword = GenerateTemporaryPassword();
 
@@ -247,7 +245,8 @@ public sealed class AccountService(
             await transaction.CommitAsync(cancellationToken);
 
             return new ProvisionedAccountDto(new ResidentAssistantDto(user.Id, user.FirstName, user.LastName,
-                user.SchoolEmail, user.RoomNumber, user.PhoneNumber, membership.HallRole, true), temporaryPassword);
+                user.SchoolEmail, user.RoomNumber, user.PhoneNumber, user.Role, true, 0,
+                residenceHallId), temporaryPassword);
         });
     }
 
@@ -257,8 +256,9 @@ public sealed class AccountService(
         var account = await db.Users.Include(x => x.User).ThenInclude(x => x.HallMemberships)
             .SingleOrDefaultAsync(x => x.UserId == userId, cancellationToken)
             ?? throw new AppException(404, "ACCOUNT_NOT_FOUND", "Login account not found.");
-        var membership = account.User.HallMemberships.SingleOrDefault(x => x.IsActive)
-            ?? throw new AppException(404, "ACCOUNT_NOT_FOUND", "Login account not found.");
+        if (!account.User.IsActive || !IsCampusAdministrator(account.User.Role)
+            && !account.User.HallMemberships.Any(x => x.IsActive))
+            throw new AppException(404, "ACCOUNT_NOT_FOUND", "Login account not found.");
         if (actor.Id == userId)
             throw new AppException(400, "USE_CHANGE_PASSWORD", "Use Change password to update your own password.");
 
@@ -289,13 +289,13 @@ public sealed class AccountService(
 
     private static AuthenticatedAccountDto ToAuthenticated(ApplicationAccount account)
     {
-        var membership = ActiveMembership(account.User);
-        return ToAuthenticated(account, account.User, membership);
+        EnsureActive(account);
+        return ToAuthenticated(account, account.User);
     }
 
-    private static AuthenticatedAccountDto ToAuthenticated(ApplicationAccount account, User user,
-        HallMembership membership) => new(user.Id, user.SchoolEmail, user.FirstName, user.LastName,
-        membership.HallRole, account.SecurityStamp ?? string.Empty, account.MustChangePassword);
+    private static AuthenticatedAccountDto ToAuthenticated(ApplicationAccount account, User user) =>
+        new(user.Id, user.SchoolEmail, user.FirstName, user.LastName, user.Role,
+            account.SecurityStamp ?? string.Empty, account.MustChangePassword);
 
     private static HallMembership ActiveMembership(User user) => user.HallMemberships
         .SingleOrDefault(x => x.IsActive && x.ResidenceHall.IsActive)
@@ -304,8 +304,10 @@ public sealed class AccountService(
     private static void EnsureActive(ApplicationAccount account)
     {
         if (!account.User.IsActive) throw new AppException(403, "USER_INACTIVE", "Your residence-life account is inactive.");
-        ActiveMembership(account.User);
+        if (!IsCampusAdministrator(account.User.Role)) ActiveMembership(account.User);
     }
+
+    private static bool IsCampusAdministrator(HallRole role) => role is HallRole.Admin or HallRole.DeanOfStudents or HallRole.AssistantDirectorOfResidenceLife;
 
     private bool IsAllowedEmail(string email) => AuthorizationRules.IsAllowedSchoolEmail(email,
         configuration["Authentication:AllowedEmailDomain"]);

@@ -7,6 +7,7 @@ const activeHallStorageKey = 'wpu-res-life.active-hall-id'
 
 function activeHallId() { return sessionStorage.getItem(activeHallStorageKey) }
 export function setActiveResidenceHall(id: string) { sessionStorage.setItem(activeHallStorageKey, id) }
+export function clearActiveResidenceHall() { sessionStorage.removeItem(activeHallStorageKey) }
 
 export class ApiError extends Error {
   readonly problem: ProblemDetails
@@ -66,6 +67,7 @@ export async function signIn(email: string, password: string, rememberMe: boolea
     method: 'POST', body: JSON.stringify({ email, password, rememberMe }),
   })
   resetCsrfToken()
+  clearActiveResidenceHall()
   return result
 }
 
@@ -78,7 +80,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
 
 export async function signOut(): Promise<void> {
   try { await api('/api/auth/logout', { method: 'POST' }) }
-  finally { resetCsrfToken() }
+  finally { resetCsrfToken(); clearActiveResidenceHall() }
 }
 
 export async function downloadFile(path: string, filename: string): Promise<void> {
