@@ -38,4 +38,22 @@ describe('Resident roster import', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, apply changes' }))
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/admin/dorm-roster/apply'), expect.objectContaining({ method: 'POST', body: expect.any(FormData) })))
   })
+
+  it('accepts a dropped workbook and explains the wait while analysis runs', async () => {
+    let finishRequest!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise<Response>(resolve => { finishRequest = resolve })))
+    renderPage()
+    const workbook = new File(['spreadsheet'], 'residents.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    const zone = screen.getByText('Drag and drop your spreadsheet here').closest('label')!
+    fireEvent.dragEnter(zone)
+    expect(zone).toHaveClass('roster-dropzone--active')
+    fireEvent.drop(zone, { dataTransfer: { files: [workbook] } })
+    expect(screen.getAllByText('residents.xlsx').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze spreadsheet' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('This may take a minute or two. Keep this page open.')
+    expect(screen.getByRole('button', { name: 'Analyzing…' })).toBeDisabled()
+    finishRequest(new Response(JSON.stringify(preview), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    expect(await screen.findByRole('heading', { name: 'Roster analysis' })).toBeInTheDocument()
+  })
 })

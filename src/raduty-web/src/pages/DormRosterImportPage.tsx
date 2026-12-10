@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, Upload } from 'lucide-react'
-import { useState, type ChangeEvent } from 'react'
+import { AlertTriangle, ArrowRight, CheckCircle2, FileSpreadsheet, LoaderCircle, Upload } from 'lucide-react'
+import { useState, type ChangeEvent, type DragEvent } from 'react'
 import { ApiError, api } from '../api'
 import { Dialog } from '../components/ui'
 import { useToast } from '../components/toast'
@@ -10,6 +10,7 @@ import type { DormRosterChange, DormRosterImportPreview } from '../types'
 export function DormRosterImportPage() {
   const [file, setFile] = useState<File | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
+  const [dragActive, setDragActive] = useState(false)
   const [preview, setPreview] = useState<DormRosterImportPreview | null>(null)
   const [confirmApply, setConfirmApply] = useState(false)
   const [applied, setApplied] = useState(false)
@@ -34,22 +35,38 @@ export function DormRosterImportPage() {
   function selectFile(event: ChangeEvent<HTMLInputElement>) {
     const selected = event.target.files?.[0] ?? null
     event.target.value = ''
+    if (selected) acceptFile(selected)
+  }
+
+  function acceptFile(selected: File) {
     setPreview(null)
     setApplied(false)
-    if (!selected) return
+    analyze.reset()
     if (!selected.name.toLowerCase().endsWith('.xlsx')) { setFile(null); setFileError('Choose an Excel .xlsx spreadsheet.'); return }
     if (selected.size > 10 * 1024 * 1024) { setFile(null); setFileError('The spreadsheet must be 10 MB or smaller.'); return }
     setFileError(null)
     setFile(selected)
   }
 
+  function dropFile(event: DragEvent<HTMLLabelElement>) {
+    event.preventDefault()
+    setDragActive(false)
+    if (analyze.isPending || apply.isPending) return
+    if (event.dataTransfer.files.length !== 1) { setFileError('Drop one Excel .xlsx spreadsheet at a time.'); return }
+    acceptFile(event.dataTransfer.files[0])
+  }
+
   return <div className="page roster-import-page">
     <header className="roster-import-heading"><div><span className="eyebrow">Hall Director</span><h1>Resident roster</h1><p>Upload the latest housing spreadsheet, review room changes, then update Eltse Hall.</p></div></header>
 
     <section className="roster-upload-card" aria-labelledby="upload-roster-title">
-      <div className="roster-upload-copy"><span className="roster-upload-icon"><FileSpreadsheet /></span><div><h2 id="upload-roster-title">Upload housing spreadsheet</h2><p>AI reads resident names, room assignments, and activities from the spreadsheet. Spreadsheet cell contents are sent to OpenRouter for analysis. Review every proposed change before applying it.</p></div></div>
-      <label className="roster-file-picker"><Upload size={18} /><span>{file ? 'Choose a different file' : 'Choose Excel file'}</span><input className="sr-only" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={selectFile} aria-label="Excel spreadsheet" /></label>
-      {file && <div className="roster-selected-file"><FileSpreadsheet size={19} /><span><strong>{file.name}</strong><small>{formatBytes(file.size)}</small></span><button className="button button--primary" type="button" onClick={() => analyze.mutate(file)} disabled={analyze.isPending}>{analyze.isPending ? 'Analyzing…' : 'Analyze spreadsheet'}<ArrowRight size={16} /></button></div>}
+      <div className="roster-upload-copy"><span className="roster-upload-icon"><FileSpreadsheet /></span><div><h2 id="upload-roster-title">Upload housing spreadsheet</h2><p>AI identifies the spreadsheet columns, then the app reads resident names, rooms, and activities. Sample cell contents are sent to OpenRouter. Review every proposed change before applying it.</p></div></div>
+      <label className={`roster-dropzone${dragActive ? ' roster-dropzone--active' : ''}${analyze.isPending || apply.isPending ? ' roster-dropzone--disabled' : ''}`} onDragEnter={event => { event.preventDefault(); if (!analyze.isPending && !apply.isPending) setDragActive(true) }} onDragOver={event => event.preventDefault()} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragActive(false) }} onDrop={dropFile}>
+        <input className="sr-only" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={selectFile} aria-label="Excel spreadsheet" disabled={analyze.isPending || apply.isPending} />
+        <span className="roster-dropzone-icon"><Upload size={21} /></span><strong>Drag and drop your spreadsheet here</strong><span>or <span className="roster-dropzone-link">browse files</span></span><small>.xlsx only · up to 10 MB</small>
+      </label>
+      {file && <div className="roster-selected-file"><FileSpreadsheet size={19} /><span><strong>{file.name}</strong><small>{formatBytes(file.size)}</small></span><button className="button button--primary" type="button" onClick={() => analyze.mutate(file)} disabled={analyze.isPending || apply.isPending}>{analyze.isPending ? <><LoaderCircle className="roster-spinner" size={16} />Analyzing…</> : <>Analyze spreadsheet<ArrowRight size={16} /></>}</button></div>}
+      {analyze.isPending && <div className="roster-analysis-progress" role="status" aria-live="polite"><LoaderCircle className="roster-spinner" size={21} /><div><strong>Analyzing your spreadsheet</strong><p>This may take a minute or two. Keep this page open.</p></div><span className="roster-progress-track" aria-hidden="true"><span /></span></div>}
       {fileError && <p className="inline-error" role="alert">{fileError}</p>}
       {analyze.isError && <p className="inline-error" role="alert">{errorTitle(analyze.error, 'The spreadsheet could not be analyzed.')}</p>}
     </section>

@@ -11,6 +11,36 @@ namespace RaDuty.Tests;
 public sealed class DormRosterImportTests
 {
     [Fact]
+    public async Task Mapped_columns_read_every_resident_even_when_a_student_id_is_missing()
+    {
+        await using var db = new RaDutyDbContext(new DbContextOptionsBuilder<RaDutyDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var hall = new ResidenceHall { Name = "Eltse Hall" };
+        var director = new User { SchoolEmail = "director@example.edu", FirstName = "Marisol", LastName = "Reyes", Role = HallRole.HallDirector };
+        var room = new DormRoom { ResidenceHall = hall, SuiteNumber = "13", RoomLetter = "A" };
+        db.AddRange(hall, director, room);
+        await db.SaveChangesAsync();
+        var current = new CurrentUserDto(director.Id, director.SchoolEmail, director.FirstName,
+            director.LastName, null, null, director.Role, true, hall.Id, hall.Name);
+        const string mapping = """{"hasResidents":true,"headerRow":1,"firstNameColumn":"D","lastNameColumn":"C","fullNameColumn":null,"roomColumn":"E","activityColumn":"P"}""";
+        var handler = new StubOpenRouterHandler(mapping);
+        using var client = new HttpClient(handler);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = new DormRosterImportService(db, new StubCurrentUserService(current), AiConfiguration(),
+            new StubHttpClientFactory(client), cache);
+        var workbookBytes = EltseLayoutWorkbookBytes();
+
+        await using var previewStream = new MemoryStream(workbookBytes);
+        var preview = await service.PreviewAsync(new DormRosterWorkbookUpload("Eltse roster.xlsx", previewStream.Length, previewStream), CancellationToken.None);
+
+        Assert.True(preview.CanApply);
+        Assert.Empty(preview.Issues);
+        Assert.Equal(143, preview.ResidentCount);
+        Assert.Equal(143, preview.AddedResidents);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Fact]
     public async Task Ai_reads_unusual_columns_and_apply_uses_previewed_extraction()
     {
         await using var db = new RaDutyDbContext(new DbContextOptionsBuilder<RaDutyDbContext>()
@@ -64,8 +94,8 @@ public sealed class DormRosterImportTests
         await db.SaveChangesAsync();
         var current = new CurrentUserDto(director.Id, director.SchoolEmail, director.FirstName,
             director.LastName, null, null, director.Role, true, hall.Id, hall.Name);
-        const string extracted = """{"rows":[{"row":1,"kind":"ignore","firstName":null,"lastName":null,"room":null,"activity":null},{"row":2,"kind":"resident","firstName":"Alex","lastName":"Lee","room":"ELTS-01B","activity":"Soccer"},{"row":3,"kind":"resident","firstName":"Priya","lastName":"Patel","room":"ELTS-01A","activity":"Basketball"},{"row":4,"kind":"other_hall","firstName":null,"lastName":null,"room":null,"activity":null}]}""";
-        var handler = new StubOpenRouterHandler(extracted);
+        const string mapping = """{"hasResidents":true,"headerRow":1,"firstNameColumn":"B","lastNameColumn":"A","fullNameColumn":null,"roomColumn":"C","activityColumn":"D"}""";
+        var handler = new StubOpenRouterHandler(mapping);
         using var client = new HttpClient(handler);
         using var cache = new MemoryCache(new MemoryCacheOptions());
         var service = new DormRosterImportService(db, new StubCurrentUserService(current), AiConfiguration(),
@@ -120,6 +150,28 @@ public sealed class DormRosterImportTests
         return stream.ToArray();
     }
 
+    private static byte[] EltseLayoutWorkbookBytes()
+    {
+        using var workbook = new XLWorkbook();
+        var sheet = workbook.Worksheets.Add("Sheet1");
+        sheet.Cell("B1").Value = "StudentID";
+        sheet.Cell("C1").Value = "LastName";
+        sheet.Cell("D1").Value = "FirstName";
+        sheet.Cell("E1").Value = "Room1";
+        sheet.Cell("P1").Value = "Extra_Curricular_Activity";
+        for (var row = 2; row <= 144; row++)
+        {
+            if (row != 69) sheet.Cell(row, 2).Value = row;
+            sheet.Cell(row, 3).Value = $"Last{row}";
+            sheet.Cell(row, 4).Value = $"First{row}";
+            sheet.Cell(row, 5).Value = "ELTS-13A";
+            sheet.Cell(row, 16).Value = "Activity";
+        }
+        using var stream = new MemoryStream();
+        workbook.SaveAs(stream);
+        return stream.ToArray();
+    }
+
     private static byte[] UnusualWorkbookBytes()
     {
         using var workbook = new XLWorkbook();
@@ -143,7 +195,7 @@ public sealed class DormRosterImportTests
         ["OpenRouter:Model"] = "openai/gpt-4o-mini"
     }).Build();
 
-    private sealed class StubOpenRouterHandler(string? extractedRows = null) : HttpMessageHandler
+    private sealed class StubOpenRouterHandler(string? mappedColumns = null) : HttpMessageHandler
     {
         public int CallCount { get; private set; }
 
@@ -153,14 +205,14 @@ public sealed class DormRosterImportTests
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
             Assert.Equal("test-key", request.Headers.Authorization?.Parameter);
             var body = await request.Content!.ReadAsStringAsync(cancellationToken);
-            Assert.Contains("Priya", body);
+            Assert.Contains("sampleRows", body);
             Assert.DoesNotContain("test-key", body);
             using var requestJson = System.Text.Json.JsonDocument.Parse(body);
             using var sheetJson = System.Text.Json.JsonDocument.Parse(requestJson.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
-            Assert.False(sheetJson.RootElement.GetProperty("context")[0].TryGetProperty("Row", out _));
-            const string unusualRows = """{"rows":[{"row":1,"kind":"ignore","firstName":null,"lastName":null,"room":null,"activity":null},{"row":2,"kind":"resident","firstName":"Priya","lastName":"Patel","room":"ELTS-01A","activity":"Basketball"},{"row":3,"kind":"other_hall","firstName":null,"lastName":null,"room":null,"activity":null},{"row":999,"kind":"ignore","firstName":null,"lastName":null,"room":null,"activity":null}]}""";
-            var extracted = extractedRows ?? unusualRows;
-            var response = System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content = extracted } } } });
+            Assert.True(sheetJson.RootElement.GetProperty("sampleRows").GetArrayLength() > 0);
+            const string unusualMapping = """{"hasResidents":true,"headerRow":1,"firstNameColumn":null,"lastNameColumn":null,"fullNameColumn":"A","roomColumn":"B","activityColumn":"C"}""";
+            var mapping = mappedColumns ?? unusualMapping;
+            var response = System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content = mapping } } } });
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(response) };
         }
     }
