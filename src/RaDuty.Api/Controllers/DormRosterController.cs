@@ -5,7 +5,7 @@ using RaDuty.Application;
 
 namespace RaDuty.Api.Controllers;
 
-[ApiController, Route("api/admin/dorm-roster"), Authorize(Policy = "HallDirectorOnly"), EnableRateLimiting("roster-imports")]
+[ApiController, Route("api/admin/dorm-roster"), Authorize(Policy = "CampusAdministrator"), EnableRateLimiting("roster-imports")]
 public sealed class DormRosterController(IDormRosterImportService rosterImport) : ControllerBase
 {
     private const int MaximumRequestBytes = 11 * 1024 * 1024;
