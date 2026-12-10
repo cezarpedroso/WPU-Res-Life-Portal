@@ -5,7 +5,7 @@ const baseUrl = configuredBaseUrl ? configuredBaseUrl.replace(/\/$/, '') : ''
 let csrfRequest: Promise<string> | undefined
 const activeHallStorageKey = 'wpu-res-life.active-hall-id'
 
-function activeHallId() { return sessionStorage.getItem(activeHallStorageKey) }
+export function getActiveResidenceHall() { return sessionStorage.getItem(activeHallStorageKey) }
 export function setActiveResidenceHall(id: string) { sessionStorage.setItem(activeHallStorageKey, id) }
 export function clearActiveResidenceHall() { sessionStorage.removeItem(activeHallStorageKey) }
 
@@ -37,7 +37,7 @@ export function resetCsrfToken() { csrfRequest = undefined }
 
 async function request(path: string, init: RequestInit, signal?: AbortSignal, allowCsrfRetry = true): Promise<Response> {
   const headers = new Headers(init.headers)
-  const hallId = activeHallId()
+  const hallId = getActiveResidenceHall()
   if (hallId) headers.set('X-Active-Residence-Hall', hallId)
   if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   if (isUnsafe(init.method)) headers.set('X-CSRF-TOKEN', await csrfToken())
@@ -85,7 +85,7 @@ export async function signOut(): Promise<void> {
 
 export async function downloadFile(path: string, filename: string): Promise<void> {
   const headers = new Headers()
-  const hallId = activeHallId()
+  const hallId = getActiveResidenceHall()
   if (hallId) headers.set('X-Active-Residence-Hall', hallId)
   const response = await fetch(`${baseUrl}${path}`, { headers, credentials: 'include', cache: 'no-store' })
   if (!response.ok) {

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import App, { AccessError, SignInPage } from '../App'
@@ -66,6 +66,46 @@ describe('Role-based navigation and forms', () => {
       fireEvent.click(await screen.findByRole('button', { name: /Eltse Hall/ }))
       expect(await screen.findByRole('heading', { name: 'Hi, Cezar.' })).toBeInTheDocument()
       expect(sessionStorage.getItem('wpu-res-life.active-hall-id')).toBe('hall-1')
+    } finally {
+      sessionStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not open hall tools from a cached default hall without a selected hall ID', async () => {
+    sessionStorage.clear()
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+    client.setQueryData(['me'], adminUser)
+    const hall = { id: 'hall-1', name: 'Eltse Hall', code: 'ELTS', timeZone: 'America/Chicago', isActive: true, staffCount: 0, roomCount: 0 }
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith('/api/admin/halls')) return Response.json([hall])
+      if (path.endsWith('/api/me')) return Response.json(adminUser)
+      if (path.endsWith('/api/dorm-checks/suites') || path.endsWith('/api/dorm-sweeps/suites')) {
+        if (new Headers(init?.headers).get('X-Active-Residence-Hall') !== hall.id)
+          return Response.json({ status: 409, code: 'HALL_SELECTION_REQUIRED', title: 'Choose a residence hall to continue.' }, { status: 409 })
+        return Response.json([])
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal('fetch', fetch)
+    try {
+      render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/dorm-checks']}><App /></MemoryRouter></QueryClientProvider>)
+      expect(screen.getByRole('heading', { name: 'Which hall are you working with today?' })).toBeInTheDocument()
+      expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/api/dorm-checks/suites'), expect.anything())
+
+      fireEvent.click(await screen.findByRole('button', { name: /Eltse Hall/ }))
+      const navigation = await screen.findByRole('navigation', { name: 'Primary navigation' })
+      fireEvent.click(within(navigation).getByRole('link', { name: 'Room check' }))
+      await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/dorm-checks/suites'), expect.objectContaining({ headers: expect.any(Headers) })))
+      const request = fetch.mock.calls.find(([input]) => String(input).endsWith('/api/dorm-checks/suites'))
+      expect(new Headers(request?.[1]?.headers).get('X-Active-Residence-Hall')).toBe('hall-1')
+      expect(screen.queryByText('Room checks unavailable')).not.toBeInTheDocument()
+      fireEvent.click(within(navigation).getByRole('link', { name: 'Dorm sweeps' }))
+      await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/dorm-sweeps/suites'), expect.objectContaining({ headers: expect.any(Headers) })))
+      const sweepRequest = fetch.mock.calls.find(([input]) => String(input).endsWith('/api/dorm-sweeps/suites'))
+      expect(new Headers(sweepRequest?.[1]?.headers).get('X-Active-Residence-Hall')).toBe('hall-1')
+      expect(screen.queryByText('Dorm sweeps unavailable')).not.toBeInTheDocument()
     } finally {
       sessionStorage.clear()
       vi.unstubAllGlobals()

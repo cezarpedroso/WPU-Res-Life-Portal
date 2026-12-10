@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { ArrowRight, Building2, KeyRound, LockKeyhole, LogOut, MoonStar, ShieldCheck } from 'lucide-react'
-import { api, ApiError, changePassword, clearActiveResidenceHall, setActiveResidenceHall, signIn, signOut } from './api'
+import { api, ApiError, changePassword, clearActiveResidenceHall, getActiveResidenceHall, setActiveResidenceHall, signIn, signOut } from './api'
 import type { CurrentUser, ResidenceHall } from './types'
 import { AppLayout } from './components/Layout'
 import { PasswordField } from './components/PasswordField'
@@ -36,12 +36,13 @@ export default function App() {
   }, [me.error, me.refetch])
   if (me.isLoading) return <AppLoading />
   if (requiresPasswordChange) return <ChangePasswordPage onChanged={async () => { setPasswordRequired(false); await queryClient.invalidateQueries({ queryKey: ['me'] }) }} />
-  if (unauthenticated) return <SignInPage onSignedIn={async (mustChange) => { setPasswordRequired(mustChange); if (!mustChange) await queryClient.invalidateQueries({ queryKey: ['me'] }) }} />
+  if (unauthenticated) return <SignInPage onSignedIn={async (mustChange) => { setPasswordRequired(mustChange); if (!mustChange) await queryClient.resetQueries({ queryKey: ['me'] }) }} />
   if (me.isError) return <AccessError error={me.error} onRetry={() => me.refetch()}
     onSignOut={async () => { await signOut(); queryClient.clear(); window.location.assign('/') }} />
   if (!me.data) return null
   const isCampusAdministrator = ['Admin', 'DeanOfStudents', 'AssistantDirectorOfResidenceLife'].includes(me.data.role)
-  if (isCampusAdministrator && !me.data.residenceHallId) return <HallSelectionPage user={me.data} />
+  if (isCampusAdministrator && (!me.data.residenceHallId || getActiveResidenceHall() !== me.data.residenceHallId))
+    return <HallSelectionPage user={me.data} />
   return <ToastProvider><AppLayout user={me.data}><Suspense fallback={<RouteLoading />}><Routes>
     <Route path="/" element={<HomePage user={me.data} />} />
     <Route path="/schedule" element={<SchedulePage user={me.data} />} />
@@ -66,7 +67,7 @@ function HallSelectionPage({ user }: { user: CurrentUser }) {
   async function choose(hallId: string) {
     setActiveResidenceHall(hallId)
     navigate('/', { replace: true })
-    await queryClient.invalidateQueries({ queryKey: ['me'] })
+    await queryClient.resetQueries({ queryKey: ['me'] })
   }
   async function leave() {
     await signOut()
