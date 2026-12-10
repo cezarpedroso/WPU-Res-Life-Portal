@@ -155,7 +155,10 @@ public sealed class DormRosterImportTests
             var body = await request.Content!.ReadAsStringAsync(cancellationToken);
             Assert.Contains("Priya", body);
             Assert.DoesNotContain("test-key", body);
-            const string unusualRows = """{"rows":[{"row":1,"kind":"ignore","firstName":null,"lastName":null,"room":null,"activity":null},{"row":2,"kind":"resident","firstName":"Priya","lastName":"Patel","room":"ELTS-01A","activity":"Basketball"},{"row":3,"kind":"other_hall","firstName":null,"lastName":null,"room":null,"activity":null}]}""";
+            using var requestJson = System.Text.Json.JsonDocument.Parse(body);
+            using var sheetJson = System.Text.Json.JsonDocument.Parse(requestJson.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+            Assert.False(sheetJson.RootElement.GetProperty("context")[0].TryGetProperty("Row", out _));
+            const string unusualRows = """{"rows":[{"row":1,"kind":"ignore","firstName":null,"lastName":null,"room":null,"activity":null},{"row":2,"kind":"resident","firstName":"Priya","lastName":"Patel","room":"ELTS-01A","activity":"Basketball"},{"row":3,"kind":"other_hall","firstName":null,"lastName":null,"room":null,"activity":null},{"row":999,"kind":"ignore","firstName":null,"lastName":null,"room":null,"activity":null}]}""";
             var extracted = extractedRows ?? unusualRows;
             var response = System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content = extracted } } } });
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(response) };
