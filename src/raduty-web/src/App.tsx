@@ -42,7 +42,7 @@ export default function App() {
   if (!me.data) return null
   const isCampusAdministrator = ['Admin', 'DeanOfStudents', 'AssistantDirectorOfResidenceLife'].includes(me.data.role)
   if (isCampusAdministrator && (!me.data.residenceHallId || getActiveResidenceHall() !== me.data.residenceHallId))
-    return <HallSelectionPage user={me.data} />
+    return <HallSelectionPage />
   return <ToastProvider><AppLayout user={me.data}><Suspense fallback={<RouteLoading />}><Routes>
     <Route path="/" element={<HomePage user={me.data} />} />
     <Route path="/schedule" element={<SchedulePage user={me.data} />} />
@@ -60,7 +60,7 @@ export default function App() {
   </Routes></Suspense></AppLayout></ToastProvider>
 }
 
-function HallSelectionPage({ user }: { user: CurrentUser }) {
+function HallSelectionPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const halls = useQuery({ queryKey: ['admin', 'halls'], queryFn: ({ signal }) => api<ResidenceHall[]>('/api/admin/halls', {}, signal) })
@@ -75,8 +75,8 @@ function HallSelectionPage({ user }: { user: CurrentUser }) {
     window.location.assign('/')
   }
   return <main className="hall-choice-page"><section className="hall-choice-panel">
-    <div className="hall-choice-top"><div className="signin-logo-lockup"><img className="signin-university-logo" src={wpuLogo} alt="William Penn University" /><strong className="signin-portal-name">William Penn Residence Life Portal</strong></div><button className="button button--quiet" onClick={leave}><LogOut size={16} />Sign out</button></div>
-    <span className="eyebrow">Welcome, {user.firstName}</span><h1>Which hall are you working with today?</h1><p>Choose a residence hall to open its schedule, residents, and reports. You can switch halls later.</p>
+    <div className="hall-choice-top"><button className="button button--quiet" onClick={leave}><LogOut size={16} />Sign out</button></div>
+    <h1>Choose a hall</h1><p>Select a hall to continue.</p>
     {halls.isLoading && <p role="status">Loading residence halls…</p>}
     {halls.isError && <div role="alert"><p>Residence halls could not be loaded.</p><button className="button button--primary" onClick={() => halls.refetch()}>Try again</button></div>}
     {halls.data && <div className="hall-choice-grid">{halls.data.filter((hall) => hall.isActive).map((hall) => <button className="hall-choice-card" key={hall.id} onClick={() => void choose(hall.id)}><span className="hall-choice-icon"><Building2 size={24} /></span><span><strong>{hall.name}</strong><small>{hall.code}</small></span><ArrowRight size={19} /></button>)}</div>}

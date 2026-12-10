@@ -61,7 +61,7 @@ describe('Role-based navigation and forms', () => {
     vi.stubGlobal('fetch', fetch)
     try {
       render(<QueryClientProvider client={client}><MemoryRouter><App /></MemoryRouter></QueryClientProvider>)
-      expect(screen.getByRole('heading', { name: 'Which hall are you working with today?' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Choose a hall' })).toBeInTheDocument()
       expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).not.toBeInTheDocument()
       fireEvent.click(await screen.findByRole('button', { name: /Eltse Hall/ }))
       expect(await screen.findByRole('heading', { name: 'Hi, Cezar.' })).toBeInTheDocument()
@@ -91,7 +91,7 @@ describe('Role-based navigation and forms', () => {
     vi.stubGlobal('fetch', fetch)
     try {
       render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/dorm-checks']}><App /></MemoryRouter></QueryClientProvider>)
-      expect(screen.getByRole('heading', { name: 'Which hall are you working with today?' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Choose a hall' })).toBeInTheDocument()
       expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/api/dorm-checks/suites'), expect.anything())
 
       fireEvent.click(await screen.findByRole('button', { name: /Eltse Hall/ }))
