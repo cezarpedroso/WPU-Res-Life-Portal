@@ -38,6 +38,8 @@ public static class ServiceRegistration
         services.AddScoped<IDormSweepService, DormSweepService>();
         services.AddScoped<IDormSweepPhotoService, DormSweepPhotoService>();
         services.AddScoped<IDormRosterImportService, DormRosterImportService>();
+        services.AddMemoryCache();
+        services.AddHttpClient("OpenRouterRoster", client => client.Timeout = TimeSpan.FromMinutes(3));
         services.AddScoped<IDormResidentManagementService, DormResidentManagementService>();
         services.AddScoped<IResidentRosterExportService, ResidentRosterExportService>();
         services.AddScoped<IIncidentReportService, IncidentReportService>();
